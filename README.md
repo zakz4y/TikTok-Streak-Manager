@@ -59,7 +59,7 @@ Ekstensi Chrome berbasis Manifest V3 untuk mengotomatiskan pengiriman streak di 
 2. Ketik `chrome://extensions` pada address bar dan tekan **Enter**.
 3. Aktifkan **"Developer mode"** di pojok kanan atas.
 4. Klik tombol **"Load unpacked"** (Muat yang belum dibongkar).
-5. Pilih folder proyek ini: `/home/z4y/Documents/Project-3`.
+5. Pilih folder proyek ini: `/home/z4y/Documents/TikTok-Streak-Manager`.
 6. Ekstensi **"TikTok Streak Manager"** kini telah aktif di browser Anda.
 
 ---
