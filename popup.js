@@ -1,0 +1,724 @@
+// TikTok Streak Manager - Popup Logic
+
+const DEFAULT_MESSAGE = 'AUTO-STREAK 🔥 - Powered by zakz4y';
+const DEFAULT_SCAN_LIMIT = 27;
+
+// State in popup
+let contacts = [];
+let targetTabId = null;
+let isTikTokTab = false;
+let isRunning = false;
+
+// DOM Elements
+const tabWarning = document.getElementById('tabWarning');
+const btnOpenTikTok = document.getElementById('btnOpenTikTok');
+const btnScan = document.getElementById('btnScan');
+const scanBtnText = document.getElementById('scanBtnText');
+const scanLimitInput = document.getElementById('scanLimit');
+const manualInput = document.getElementById('manualInput');
+const btnAddManual = document.getElementById('btnAddManual');
+const targetCounter = document.getElementById('targetCounter');
+const btnCheckAll = document.getElementById('btnCheckAll');
+const btnUncheckAll = document.getElementById('btnUncheckAll');
+const btnClearAll = document.getElementById('btnClearAll');
+const contactsBox = document.getElementById('contactsBox');
+const contactsList = document.getElementById('contactsList');
+const emptyState = document.getElementById('emptyState');
+const messageInput = document.getElementById('messageInput');
+const charCount = document.getElementById('charCount');
+const btnSend = document.getElementById('btnSend');
+const btnStop = document.getElementById('btnStop');
+const statusDot = document.getElementById('statusDot');
+const statusStateText = document.getElementById('statusStateText');
+const progressFill = document.getElementById('progressFill');
+const logMessage = document.getElementById('logMessage');
+const btnExportJson = document.getElementById('btnExportJson');
+const btnImportJson = document.getElementById('btnImportJson');
+const importFileInput = document.getElementById('importFileInput');
+
+// ==========================================
+// INITIALIZATION
+// ==========================================
+document.addEventListener('DOMContentLoaded', async () => {
+  await loadStoredData();
+  await checkActiveTab();
+  setupEventListeners();
+  pollContentScriptStatus();
+});
+
+// Normalize & auto-migrate legacy contact formats (string or {id, name}) to {username, displayName, checked}
+function normalizeContact(item) {
+  if (typeof item === 'string') {
+    const clean = item.trim();
+    const isHandle = clean.startsWith('@');
+    const stripped = clean.replace(/^@/, '');
+    return {
+      username: isHandle ? stripped : '',
+      displayName: clean,
+      checked: true
+    };
+  }
+  if (item && typeof item === 'object') {
+    const rawUsername = (item.username || '').replace(/^@/, '').trim();
+    const rawDisplay = (item.displayName || item.name || item.id || rawUsername).trim();
+    return {
+      username: rawUsername || (rawDisplay.startsWith('@') ? rawDisplay.slice(1) : ''),
+      displayName: rawDisplay,
+      checked: item.checked !== undefined ? !!item.checked : true
+    };
+  }
+  return null;
+}
+
+function getContactLabel(contact) {
+  if (contact.username) {
+    if (contact.displayName && contact.displayName.toLowerCase() !== contact.username.toLowerCase() && contact.displayName.toLowerCase() !== `@${contact.username.toLowerCase()}`) {
+      return `@${contact.username} (${contact.displayName})`;
+    }
+    return `@${contact.username}`;
+  }
+  return contact.displayName || '';
+}
+
+function getContactKey(contact) {
+  return (contact.username || contact.displayName || '').toLowerCase().trim();
+}
+
+// Load persistent data from chrome.storage.local
+async function loadStoredData() {
+  try {
+    const data = await chrome.storage.local.get([
+      'streakContacts',
+      'streakMsg',
+      'streakMessage',
+      'streakExecutionState',
+      'scanLimit'
+    ]);
+
+    const savedLimit = parseInt(data.scanLimit, 10);
+    const validLimit = (!isNaN(savedLimit) && savedLimit >= 1 && savedLimit <= 200)
+      ? savedLimit
+      : DEFAULT_SCAN_LIMIT;
+    scanLimitInput.value = validLimit;
+    updateScanButtonLabel(validLimit);
+
+    if (data.streakContacts && Array.isArray(data.streakContacts)) {
+      let migrated = false;
+      contacts = data.streakContacts
+        .map(item => {
+          if (typeof item === 'string' || !('displayName' in (item || {}))) {
+            migrated = true;
+          }
+          return normalizeContact(item);
+        })
+        .filter(c => c && (c.username || c.displayName));
+
+      if (migrated) {
+        saveContacts();
+      }
+    }
+
+    const storedMsg = typeof data.streakMsg === 'string'
+      ? data.streakMsg
+      : (typeof data.streakMessage === 'string' ? data.streakMessage : null);
+
+    if (storedMsg !== null) {
+      messageInput.value = storedMsg;
+      if (typeof data.streakMsg !== 'string') {
+        saveMessage();
+      }
+    } else {
+      messageInput.value = DEFAULT_MESSAGE;
+      saveMessage();
+    }
+    updateCharCount();
+
+    renderContacts();
+
+    if (data.streakExecutionState) {
+      applyExecutionState(data.streakExecutionState);
+    }
+  } catch (err) {
+    console.error('Error loading storage data:', err);
+  }
+}
+
+// Check if current tab is TikTok messages
+async function checkActiveTab() {
+  try {
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    
+    if (activeTab && activeTab.url && activeTab.url.includes('tiktok.com/messages')) {
+      targetTabId = activeTab.id;
+      isTikTokTab = true;
+      tabWarning.classList.remove('active');
+    } else {
+      // Check if there is another tab with TikTok messages open
+      const tabs = await chrome.tabs.query({ url: 'https://*.tiktok.com/messages*' });
+      if (tabs.length > 0) {
+        targetTabId = tabs[0].id;
+        isTikTokTab = true;
+        tabWarning.classList.remove('active');
+      } else {
+        isTikTokTab = false;
+        tabWarning.classList.add('active');
+        showLog('Tab tiktok.com/messages tidak aktif. Silakan buka halaman pesan TikTok.', 'warn');
+      }
+    }
+  } catch (err) {
+    console.error('Error checking active tab:', err);
+  }
+}
+
+// Ensure content script is injected in target tab
+async function ensureContentScriptInjected() {
+  if (!targetTabId) {
+    await checkActiveTab();
+    if (!targetTabId) return false;
+  }
+
+  try {
+    const response = await chrome.tabs.sendMessage(targetTabId, { action: 'PING' });
+    if (response && response.success) {
+      return true;
+    }
+  } catch (e) {
+    // Tab might have changed/closed; refresh targetTabId
+    await checkActiveTab();
+    if (!targetTabId) return false;
+
+    try {
+      const retryPing = await chrome.tabs.sendMessage(targetTabId, { action: 'PING' });
+      if (retryPing && retryPing.success) return true;
+    } catch (e2) {
+      // Inject content script manually (handles tabs opened before extension reload)
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: targetTabId },
+          files: ['content.js']
+        });
+        await new Promise(r => setTimeout(r, 250));
+        const verifyPing = await chrome.tabs.sendMessage(targetTabId, { action: 'PING' });
+        return !!(verifyPing && verifyPing.success);
+      } catch (injectErr) {
+        console.error('Failed to inject content script:', injectErr);
+        return false;
+      }
+    }
+  }
+  return false;
+}
+
+// Unified message sender with automatic injection fallback
+async function sendMessageToTab(payload) {
+  const ready = await ensureContentScriptInjected();
+  if (!ready) {
+    throw new Error('Content script tidak dapat dihubungkan ke tab TikTok Messages.');
+  }
+  try {
+    return await chrome.tabs.sendMessage(targetTabId, payload);
+  } catch (err) {
+    // One automatic retry if receiving end disappeared mid-call
+    const reReady = await ensureContentScriptInjected();
+    if (!reReady) throw err;
+    return await chrome.tabs.sendMessage(targetTabId, payload);
+  }
+}
+
+// ==========================================
+// EVENT LISTENERS
+// ==========================================
+function setupEventListeners() {
+  // Open TikTok Tab
+  btnOpenTikTok.addEventListener('click', () => {
+    chrome.tabs.create({ url: 'https://www.tiktok.com/messages' });
+  });
+
+  // Scan Top Chat
+  btnScan.addEventListener('click', handleScanChats);
+  scanLimitInput.addEventListener('input', () => {
+    const val = getValidScanLimit();
+    updateScanButtonLabel(val);
+    chrome.storage.local.set({ scanLimit: val });
+  });
+  scanLimitInput.addEventListener('change', () => {
+    const val = getValidScanLimit();
+    scanLimitInput.value = val;
+    updateScanButtonLabel(val);
+    chrome.storage.local.set({ scanLimit: val });
+  });
+
+  // Manual Add
+  btnAddManual.addEventListener('click', handleAddManual);
+  manualInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') handleAddManual();
+  });
+
+  // Check / Uncheck All
+  btnCheckAll.addEventListener('click', () => {
+    contacts.forEach(c => c.checked = true);
+    saveContacts();
+    renderContacts();
+  });
+
+  btnUncheckAll.addEventListener('click', () => {
+    contacts.forEach(c => c.checked = false);
+    saveContacts();
+    renderContacts();
+  });
+
+  // Clear All
+  btnClearAll.addEventListener('click', () => {
+    if (contacts.length === 0) return;
+    contacts = [];
+    saveContacts();
+    renderContacts();
+    showLog('Daftar kontak dikosongkan.', 'info');
+  });
+
+  // Message Input
+  messageInput.addEventListener('input', () => {
+    saveMessage();
+    updateCharCount();
+  });
+
+  // Send Now
+  btnSend.addEventListener('click', handleStartSend);
+
+  // Stop
+  btnStop.addEventListener('click', handleStopSend);
+
+  // Export / Import JSON backup
+  btnExportJson.addEventListener('click', exportBackupJson);
+  btnImportJson.addEventListener('click', () => importFileInput.click());
+  importFileInput.addEventListener('change', handleImportJsonFile);
+
+  // Listen for background / content script runtime messages
+  chrome.runtime.onMessage.addListener((request) => {
+    if (request.action === 'STATUS_UPDATE' && request.state) {
+      applyExecutionState(request.state);
+    }
+  });
+
+  // Sync execution state & contacts via storage changes when popup reopens
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
+    if (changes.streakExecutionState?.newValue) {
+      applyExecutionState(changes.streakExecutionState.newValue);
+    }
+    if (changes.streakContacts?.newValue && Array.isArray(changes.streakContacts.newValue)) {
+      contacts = changes.streakContacts.newValue.map(normalizeContact).filter(Boolean);
+      renderContacts();
+    }
+  });
+}
+
+function updateCharCount() {
+  charCount.textContent = `${messageInput.value.length} kar`;
+}
+
+// ==========================================
+// CONTACT MANAGEMENT
+// ==========================================
+function handleAddManual() {
+  const raw = manualInput.value.trim();
+  if (!raw) return;
+
+  const newContact = normalizeContact(raw);
+  const newKey = getContactKey(newContact);
+  const exists = contacts.some(c => getContactKey(c) === newKey);
+  if (exists) {
+    showLog(`Kontak "${raw}" sudah ada di daftar.`, 'warn');
+    manualInput.value = '';
+    return;
+  }
+
+  contacts.unshift(newContact);
+
+  manualInput.value = '';
+  saveContacts();
+  renderContacts();
+  showLog(`Berhasil menambah kontak "${getContactLabel(newContact)}".`, 'success');
+}
+
+function renderContacts() {
+  contactsList.innerHTML = '';
+
+  const checkedCount = contacts.filter(c => c.checked).length;
+  targetCounter.textContent = `Target Kontak (${checkedCount}/${contacts.length})`;
+
+  if (contacts.length === 0) {
+    emptyState.style.display = 'flex';
+    contactsList.style.display = 'none';
+    return;
+  }
+
+  emptyState.style.display = 'none';
+  contactsList.style.display = 'block';
+
+  contacts.forEach((contact, index) => {
+    const item = document.createElement('div');
+    item.className = 'contact-item';
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = !!contact.checked;
+    checkbox.addEventListener('change', (e) => {
+      contact.checked = e.target.checked;
+      saveContacts();
+      const updatedChecked = contacts.filter(c => c.checked).length;
+      targetCounter.textContent = `Target Kontak (${updatedChecked}/${contacts.length})`;
+    });
+
+    const labelText = getContactLabel(contact);
+    const avatarChar = (contact.username || contact.displayName || '?').replace(/^@/, '').charAt(0).toUpperCase();
+
+    const avatar = document.createElement('div');
+    avatar.className = 'contact-avatar';
+    avatar.textContent = avatarChar || '?';
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'contact-name';
+    nameSpan.title = labelText;
+
+    const primarySpan = document.createElement('span');
+    primarySpan.className = 'contact-username';
+    primarySpan.textContent = contact.username ? `@${contact.username}` : contact.displayName;
+    nameSpan.appendChild(primarySpan);
+
+    if (contact.username && contact.displayName &&
+        contact.displayName.toLowerCase() !== contact.username.toLowerCase() &&
+        contact.displayName.toLowerCase() !== `@${contact.username.toLowerCase()}`) {
+      const subSpan = document.createElement('span');
+      subSpan.className = 'contact-displayname';
+      subSpan.textContent = contact.displayName;
+      nameSpan.appendChild(subSpan);
+    }
+
+    const removeBtn = document.createElement('button');
+    removeBtn.className = 'btn-remove-contact';
+    removeBtn.innerHTML = '&times;';
+    removeBtn.title = 'Hapus kontak';
+    removeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      contacts.splice(index, 1);
+      saveContacts();
+      renderContacts();
+    });
+
+    item.appendChild(checkbox);
+    item.appendChild(avatar);
+    item.appendChild(nameSpan);
+    item.appendChild(removeBtn);
+
+    // Clicking anywhere on row toggles checkbox
+    item.addEventListener('click', (e) => {
+      if (e.target !== checkbox && e.target !== removeBtn) {
+        checkbox.checked = !checkbox.checked;
+        contact.checked = checkbox.checked;
+        saveContacts();
+        const updatedChecked = contacts.filter(c => c.checked).length;
+        targetCounter.textContent = `Target Kontak (${updatedChecked}/${contacts.length})`;
+      }
+    });
+
+    contactsList.appendChild(item);
+  });
+}
+
+function saveContacts() {
+  chrome.storage.local.set({ streakContacts: contacts });
+}
+
+function saveMessage() {
+  chrome.storage.local.set({ streakMsg: messageInput.value, streakMessage: messageInput.value });
+}
+
+function exportBackupJson() {
+  const payload = {
+    version: '3.2.0',
+    exportedAt: new Date().toISOString(),
+    scanLimit: getValidScanLimit(),
+    streakMsg: messageInput.value,
+    streakContacts: contacts
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'tiktok-streak-backup.json';
+  a.click();
+  URL.revokeObjectURL(url);
+  showLog(`Backup JSON berhasil diexport (${contacts.length} kontak).`, 'success');
+}
+
+function handleImportJsonFile(e) {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(String(reader.result || '{}'));
+      const rawList = Array.isArray(parsed) ? parsed : parsed.streakContacts;
+      if (!Array.isArray(rawList)) {
+        showLog('Format JSON tidak valid (daftar kontak tidak ditemukan).', 'error');
+        return;
+      }
+
+      const importedContacts = rawList.map(normalizeContact).filter(c => c && (c.username || c.displayName));
+      contacts = importedContacts;
+      saveContacts();
+
+      if (typeof parsed.scanLimit === 'number' || typeof parsed.scanLimit === 'string') {
+        const lim = parseInt(parsed.scanLimit, 10);
+        if (!isNaN(lim) && lim >= 1 && lim <= 200) {
+          scanLimitInput.value = lim;
+          updateScanButtonLabel(lim);
+          chrome.storage.local.set({ scanLimit: lim });
+        }
+      }
+
+      const importedMsg = typeof parsed.streakMsg === 'string'
+        ? parsed.streakMsg
+        : (typeof parsed.streakMessage === 'string' ? parsed.streakMessage : null);
+      if (importedMsg !== null) {
+        messageInput.value = importedMsg;
+        saveMessage();
+        updateCharCount();
+      }
+
+      renderContacts();
+      showLog(`Backup berhasil diimport (${contacts.length} kontak).`, 'success');
+    } catch (err) {
+      showLog('Gagal membaca file JSON backup.', 'error');
+    }
+  };
+  reader.readAsText(file);
+}
+
+function getValidScanLimit() {
+  const parsed = parseInt(scanLimitInput.value, 10);
+  if (isNaN(parsed) || parsed < 1) return DEFAULT_SCAN_LIMIT;
+  if (parsed > 200) return 200;
+  return parsed;
+}
+
+function updateScanButtonLabel(limit) {
+  if (!btnScan.disabled) {
+    scanBtnText.textContent = `⚡ Scan Top ${limit} Chat`;
+  }
+}
+
+// ==========================================
+// AUTO-SCRAPE TOP N CHATS
+// ==========================================
+async function handleScanChats() {
+  const limit = getValidScanLimit();
+  scanLimitInput.value = limit;
+  chrome.storage.local.set({ scanLimit: limit });
+
+  btnScan.disabled = true;
+  btnSend.disabled = true;
+  btnStop.disabled = false;
+  scanBtnText.textContent = `⏳ Memindai Top ${limit}...`;
+  showLog(`Memulai sequential scan ${limit} chat teratas...`, 'info');
+
+  try {
+    const response = await sendMessageToTab({
+      action: 'SCAN_TOP_CHATS',
+      limit: limit
+    });
+
+    if (response && response.success && Array.isArray(response.contacts)) {
+      const scannedContacts = response.contacts.map(normalizeContact).filter(Boolean);
+      if (scannedContacts.length === 0) {
+        showLog('Tidak ada chat ditemukan di sidebar. Pastikan daftar chat sudah termuat & Anda sudah login.', 'warn');
+        return;
+      }
+
+      // Preserve sidebar top-to-bottom order for scanned contacts,
+      // keeping checked state of existing contacts and appending any extra manual contacts
+      const existingMap = new Map(contacts.map(c => [getContactKey(c), c]));
+      const merged = [];
+      const seenKeys = new Set();
+
+      scannedContacts.forEach(sc => {
+        const key = getContactKey(sc);
+        if (!key || seenKeys.has(key)) return;
+        seenKeys.add(key);
+        const prev = existingMap.get(key);
+        merged.push({
+          username: sc.username,
+          displayName: sc.displayName,
+          checked: prev ? prev.checked : true
+        });
+      });
+
+      contacts.forEach(c => {
+        const key = getContactKey(c);
+        if (key && !seenKeys.has(key)) {
+          seenKeys.add(key);
+          merged.push(c);
+        }
+      });
+
+      contacts = merged;
+      saveContacts();
+      renderContacts();
+      if (scannedContacts.length < limit) {
+        showLog(`Selesai! Daftar chat mencapai batas bawah (${scannedContacts.length}/${limit} chat ditemukan).`, 'success');
+      } else {
+        showLog(`Sukses! ${scannedContacts.length} chat dipindai berurutan dari sidebar.`, 'success');
+      }
+    } else {
+      showLog(response?.error || 'Tidak ada chat yang ditemukan di sidebar.', 'warn');
+    }
+  } catch (err) {
+    console.error('Error during chat scan:', err);
+    showLog('Gagal menghubungkan ke tab TikTok. Pastikan Anda berada di tiktok.com/messages.', 'error');
+  } finally {
+    btnScan.disabled = false;
+    btnSend.disabled = false;
+    btnStop.disabled = true;
+    updateScanButtonLabel(getValidScanLimit());
+  }
+}
+
+// ==========================================
+// EXECUTION & LOGGING
+// ==========================================
+async function handleStartSend() {
+  const selectedTargets = contacts.filter(c => c.checked);
+  if (selectedTargets.length === 0) {
+    showLog('Pilih minimal 1 kontak target (centang checkbox).', 'warn');
+    return;
+  }
+
+  const message = messageInput.value.trim();
+  if (!message) {
+    showLog('Isi pesan streak tidak boleh kosong.', 'warn');
+    return;
+  }
+
+  btnSend.disabled = true;
+  btnStop.disabled = false;
+  showLog(`Menginisialisasi pengiriman ke ${selectedTargets.length} target...`, 'info');
+
+  try {
+    await sendMessageToTab({
+      action: 'START_STREAK',
+      contacts: selectedTargets,
+      message: message
+    });
+  } catch (err) {
+    console.error('Error starting streak:', err);
+    showLog('Gagal mengirim perintah ke halaman TikTok. Buka tab tiktok.com/messages.', 'error');
+    btnSend.disabled = false;
+    btnStop.disabled = true;
+  }
+}
+
+async function handleStopSend() {
+  btnStop.disabled = true;
+  showLog('Mengirim sinyal penghentian...', 'warn');
+
+  try {
+    await sendMessageToTab({ action: 'STOP_SENDING' });
+  } catch (err) {
+    console.error('Error stopping streak:', err);
+    // Fallback: reset running state in storage if tab was closed
+    const resetState = {
+      isRunning: false,
+      stopRequested: false,
+      currentStep: 0,
+      totalSteps: 0,
+      currentContact: '',
+      lastLog: '⏹ Pengiriman dihentikan (tab tidak merespons).',
+      logType: 'warn'
+    };
+    chrome.storage.local.set({ streakExecutionState: resetState });
+    applyExecutionState(resetState);
+  }
+}
+
+function applyExecutionState(state) {
+  if (!state) return;
+
+  isRunning = !!state.isRunning;
+
+  if (isRunning) {
+    btnSend.disabled = true;
+    btnStop.disabled = false;
+    btnScan.disabled = true;
+    statusDot.className = 'status-dot active';
+    statusStateText.textContent = 'Berjalan';
+  } else {
+    btnSend.disabled = false;
+    btnStop.disabled = true;
+    btnScan.disabled = false;
+    statusDot.className = 'status-dot';
+    statusStateText.textContent = 'Siap';
+  }
+
+  // Progress Bar
+  if (state.totalSteps > 0) {
+    const percent = Math.min(100, Math.round((state.currentStep / state.totalSteps) * 100));
+    progressFill.style.width = `${percent}%`;
+  } else {
+    progressFill.style.width = '0%';
+  }
+
+  if (state.lastLog) {
+    showLog(state.lastLog, state.logType || 'info');
+  }
+}
+
+function showLog(text, type = 'info') {
+  logMessage.textContent = text;
+  logMessage.className = `log-message ${type}`;
+}
+
+async function pollContentScriptStatus() {
+  if (!targetTabId) {
+    // If browser restarted without an active TikTok tab while isRunning was persisted true, reset UI cleanly
+    if (isRunning) {
+      const resetState = {
+        isRunning: false,
+        stopRequested: false,
+        currentStep: 0,
+        totalSteps: 0,
+        currentContact: '',
+        lastLog: 'Siap mengirim dari daftar tersimpan. Klik "▶ Kirim Sekarang".',
+        logType: 'info'
+      };
+      chrome.storage.local.set({ streakExecutionState: resetState });
+      applyExecutionState(resetState);
+    }
+    return;
+  }
+
+  try {
+    const response = await chrome.tabs.sendMessage(targetTabId, { action: 'GET_STATUS' });
+    if (response && response.success && response.state) {
+      applyExecutionState(response.state);
+      chrome.storage.local.set({ streakExecutionState: response.state });
+    }
+  } catch (e) {
+    // Content script was not running (e.g. fresh browser launch / page reload)
+    if (isRunning) {
+      const resetState = {
+        isRunning: false,
+        stopRequested: false,
+        currentStep: 0,
+        totalSteps: 0,
+        currentContact: '',
+        lastLog: 'Siap mengirim dari daftar tersimpan. Klik "▶ Kirim Sekarang".',
+        logType: 'info'
+      };
+      chrome.storage.local.set({ streakExecutionState: resetState });
+      applyExecutionState(resetState);
+    }
+  }
+}
