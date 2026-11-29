@@ -1,6 +1,6 @@
 // TikTok Streak Manager - Popup Logic
 
-const DEFAULT_MESSAGE = 'AUTO-STREAK 🔥 - Powered by zakz4y';
+const DEFAULT_MESSAGE = 'STREAKK APII - BOT by zakz4y';
 const DEFAULT_SCAN_LIMIT = 27;
 
 // State in popup
@@ -46,42 +46,101 @@ document.addEventListener('DOMContentLoaded', async () => {
   pollContentScriptStatus();
 });
 
-// Normalize & auto-migrate legacy contact formats (string or {id, name}) to {username, displayName, checked}
+// Normalize & auto-migrate legacy contact formats to { id, label, type, checked }
 function normalizeContact(item) {
   if (typeof item === 'string') {
     const clean = item.trim();
-    const isHandle = clean.startsWith('@');
-    const stripped = clean.replace(/^@/, '');
+    if (!clean) return null;
+    if (clean.startsWith('group:')) {
+      const groupName = clean.slice(6).trim();
+      if (!groupName) return null;
+      return {
+        id: `group:${groupName}`,
+        label: `👥 ${groupName}`,
+        type: 'group',
+        checked: true
+      };
+    }
+    if (clean.startsWith('👥')) {
+      const groupName = clean.replace(/^👥\s*/, '').trim();
+      if (!groupName) return null;
+      return {
+        id: `group:${groupName}`,
+        label: `👥 ${groupName}`,
+        type: 'group',
+        checked: true
+      };
+    }
+    const handle = clean.startsWith('@') ? clean : `@${clean}`;
     return {
-      username: isHandle ? stripped : '',
-      displayName: clean,
+      id: handle,
+      label: handle,
+      type: 'user',
       checked: true
     };
   }
   if (item && typeof item === 'object') {
+    const checked = item.checked !== undefined ? !!item.checked : true;
+    if (typeof item.id === 'string' && item.id.trim()) {
+      const rawId = item.id.trim();
+      const isGroup = item.type === 'group' || rawId.startsWith('group:');
+      if (isGroup) {
+        const groupName = rawId.replace(/^group:/, '').trim();
+        if (!groupName) return null;
+        return {
+          id: `group:${groupName}`,
+          label: (item.label && String(item.label).trim()) || `👥 ${groupName}`,
+          type: 'group',
+          checked
+        };
+      }
+      const handle = rawId.startsWith('@') ? rawId : `@${rawId}`;
+      return {
+        id: handle,
+        label: handle,
+        type: 'user',
+        checked
+      };
+    }
+
+    // Legacy { username, displayName, name }
     const rawUsername = (item.username || '').replace(/^@/, '').trim();
-    const rawDisplay = (item.displayName || item.name || item.id || rawUsername).trim();
-    return {
-      username: rawUsername || (rawDisplay.startsWith('@') ? rawDisplay.slice(1) : ''),
-      displayName: rawDisplay,
-      checked: item.checked !== undefined ? !!item.checked : true
-    };
+    if (rawUsername) {
+      const handle = `@${rawUsername}`;
+      return {
+        id: handle,
+        label: handle,
+        type: 'user',
+        checked
+      };
+    }
+    const rawDisplay = (item.displayName || item.name || '').trim();
+    if (rawDisplay) {
+      if (rawDisplay.startsWith('@')) {
+        return {
+          id: rawDisplay,
+          label: rawDisplay,
+          type: 'user',
+          checked
+        };
+      }
+      return {
+        id: `group:${rawDisplay}`,
+        label: `👥 ${rawDisplay}`,
+        type: 'group',
+        checked
+      };
+    }
   }
   return null;
 }
 
 function getContactLabel(contact) {
-  if (contact.username) {
-    if (contact.displayName && contact.displayName.toLowerCase() !== contact.username.toLowerCase() && contact.displayName.toLowerCase() !== `@${contact.username.toLowerCase()}`) {
-      return `@${contact.username} (${contact.displayName})`;
-    }
-    return `@${contact.username}`;
-  }
-  return contact.displayName || '';
+  return contact?.label || contact?.id || '';
 }
 
 function getContactKey(contact) {
-  return (contact.username || contact.displayName || '').toLowerCase().trim();
+  return (contact?.id || '').toLowerCase().trim();
 }
 
 // Load persistent data from chrome.storage.local
@@ -106,12 +165,12 @@ async function loadStoredData() {
       let migrated = false;
       contacts = data.streakContacts
         .map(item => {
-          if (typeof item === 'string' || !('displayName' in (item || {}))) {
+          if (typeof item === 'string' || !item || !('id' in item) || !('type' in item) || !('label' in item)) {
             migrated = true;
           }
           return normalizeContact(item);
         })
-        .filter(c => c && (c.username || c.displayName));
+        .filter(c => c && c.id);
 
       if (migrated) {
         saveContacts();
@@ -300,15 +359,33 @@ function setupEventListeners() {
     }
   });
 
-  // Sync execution state & contacts via storage changes when popup reopens
+  // Sync execution state & contacts via storage changes
+  // Juga menangani update setelah auto-reload (content.js scraping pasca reload)
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'local') return;
+
     if (changes.streakExecutionState?.newValue) {
-      applyExecutionState(changes.streakExecutionState.newValue);
+      const state = changes.streakExecutionState.newValue;
+      applyExecutionState(state);
+
+      // Jika scan selesai (isRunning false → setelah sebelumnya scanning),
+      // reset tombol Scan yang mungkin masih "tertahan" karena tab reload
+      if (!state.isRunning && btnScan.disabled) {
+        btnScan.disabled = false;
+        btnSend.disabled = false;
+        btnStop.disabled = true;
+        updateScanButtonLabel(getValidScanLimit());
+      }
     }
+
     if (changes.streakContacts?.newValue && Array.isArray(changes.streakContacts.newValue)) {
-      contacts = changes.streakContacts.newValue.map(normalizeContact).filter(Boolean);
+      contacts = changes.streakContacts.newValue.map(normalizeContact).filter(c => c && c.id);
       renderContacts();
+    }
+
+    // Jika pendingScan berubah menjadi active:false (content.js reset setelah selesai)
+    if (changes.pendingScan?.newValue && changes.pendingScan.newValue.active === false) {
+      // Tombol sudah akan direset oleh streakExecutionState handler di atas
     }
   });
 }
@@ -371,7 +448,10 @@ function renderContacts() {
     });
 
     const labelText = getContactLabel(contact);
-    const avatarChar = (contact.username || contact.displayName || '?').replace(/^@/, '').charAt(0).toUpperCase();
+    const isGroup = contact.type === 'group';
+    const avatarChar = isGroup
+      ? '👥'
+      : (contact.id || '?').replace(/^@/, '').charAt(0).toUpperCase();
 
     const avatar = document.createElement('div');
     avatar.className = 'contact-avatar';
@@ -381,18 +461,16 @@ function renderContacts() {
     nameSpan.className = 'contact-name';
     nameSpan.title = labelText;
 
-    const primarySpan = document.createElement('span');
-    primarySpan.className = 'contact-username';
-    primarySpan.textContent = contact.username ? `@${contact.username}` : contact.displayName;
-    nameSpan.appendChild(primarySpan);
-
-    if (contact.username && contact.displayName &&
-        contact.displayName.toLowerCase() !== contact.username.toLowerCase() &&
-        contact.displayName.toLowerCase() !== `@${contact.username.toLowerCase()}`) {
-      const subSpan = document.createElement('span');
-      subSpan.className = 'contact-displayname';
-      subSpan.textContent = contact.displayName;
-      nameSpan.appendChild(subSpan);
+    if (isGroup) {
+      const groupBadge = document.createElement('span');
+      groupBadge.className = 'contact-group-badge';
+      groupBadge.textContent = labelText;
+      nameSpan.appendChild(groupBadge);
+    } else {
+      const primarySpan = document.createElement('span');
+      primarySpan.className = 'contact-username';
+      primarySpan.textContent = labelText;
+      nameSpan.appendChild(primarySpan);
     }
 
     const removeBtn = document.createElement('button');
@@ -467,7 +545,7 @@ function handleImportJsonFile(e) {
         return;
       }
 
-      const importedContacts = rawList.map(normalizeContact).filter(c => c && (c.username || c.displayName));
+      const importedContacts = rawList.map(normalizeContact).filter(c => c && c.id);
       contacts = importedContacts;
       saveContacts();
 
@@ -512,78 +590,103 @@ function updateScanButtonLabel(limit) {
 }
 
 // ==========================================
-// AUTO-SCRAPE TOP N CHATS
+// AUTO-SCRAPE TOP N CHATS (dengan Auto-Reload)
 // ==========================================
 async function handleScanChats() {
   const limit = getValidScanLimit();
   scanLimitInput.value = limit;
   chrome.storage.local.set({ scanLimit: limit });
 
+  if (!isTikTokTab || !targetTabId) {
+    showLog('Tab tiktok.com/messages tidak aktif. Silakan buka halaman pesan TikTok.', 'warn');
+    return;
+  }
+
   btnScan.disabled = true;
   btnSend.disabled = true;
   btnStop.disabled = false;
-  scanBtnText.textContent = `⏳ Memindai Top ${limit}...`;
-  showLog(`Memulai sequential scan ${limit} chat teratas...`, 'info');
+  scanBtnText.textContent = `⏳ Mereload & Memindai Top ${limit}...`;
+  showLog(`🔄 Me-reload tab TikTok lalu scan ${limit} chat teratas...`, 'info');
 
   try {
-    const response = await sendMessageToTab({
-      action: 'SCAN_TOP_CHATS',
-      limit: limit
+    // 1. Simpan pendingScan ke storage agar content.js mengeksekusi setelah reload
+    await chrome.storage.local.set({
+      pendingScan: { active: true, limit: limit }
     });
 
-    if (response && response.success && Array.isArray(response.contacts)) {
-      const scannedContacts = response.contacts.map(normalizeContact).filter(Boolean);
-      if (scannedContacts.length === 0) {
-        showLog('Tidak ada chat ditemukan di sidebar. Pastikan daftar chat sudah termuat & Anda sudah login.', 'warn');
-        return;
-      }
+    // 2. Reload tab — content.js akan auto-detect pendingScan.active setelah load
+    await chrome.tabs.reload(targetTabId);
 
-      // Preserve sidebar top-to-bottom order for scanned contacts,
-      // keeping checked state of existing contacts and appending any extra manual contacts
-      const existingMap = new Map(contacts.map(c => [getContactKey(c), c]));
-      const merged = [];
-      const seenKeys = new Set();
+    // 3. Tunggu content script selesai (listen lewat storage changes)
+    showLog(`⏳ Tab dimuat ulang. Scan ${limit} chat akan dimulai otomatis...`, 'info');
 
-      scannedContacts.forEach(sc => {
-        const key = getContactKey(sc);
-        if (!key || seenKeys.has(key)) return;
-        seenKeys.add(key);
-        const prev = existingMap.get(key);
-        merged.push({
-          username: sc.username,
-          displayName: sc.displayName,
-          checked: prev ? prev.checked : true
-        });
-      });
+    // Popup akan menerima update state via chrome.storage.onChanged
+    // (content.js memanggil updateState() selama scraping)
+    // Tidak perlu polling aktif di sini — biarkan onChanged listener menanganinya.
 
-      contacts.forEach(c => {
-        const key = getContactKey(c);
-        if (key && !seenKeys.has(key)) {
-          seenKeys.add(key);
-          merged.push(c);
-        }
-      });
-
-      contacts = merged;
-      saveContacts();
-      renderContacts();
-      if (scannedContacts.length < limit) {
-        showLog(`Selesai! Daftar chat mencapai batas bawah (${scannedContacts.length}/${limit} chat ditemukan).`, 'success');
-      } else {
-        showLog(`Sukses! ${scannedContacts.length} chat dipindai berurutan dari sidebar.`, 'success');
-      }
-    } else {
-      showLog(response?.error || 'Tidak ada chat yang ditemukan di sidebar.', 'warn');
-    }
   } catch (err) {
-    console.error('Error during chat scan:', err);
-    showLog('Gagal menghubungkan ke tab TikTok. Pastikan Anda berada di tiktok.com/messages.', 'error');
-  } finally {
+    console.error('Error during scan with reload:', err);
+    // Fallback: scan tanpa reload jika tab reload gagal
+    await chrome.storage.local.set({ pendingScan: { active: false, limit: limit } });
+    showLog('Reload gagal, mencoba scan langsung...', 'warn');
+
+    try {
+      const response = await sendMessageToTab({ action: 'SCAN_TOP_CHATS', limit: limit });
+      if (response && response.success && Array.isArray(response.contacts)) {
+        _applyScanResult(response.contacts, limit);
+      } else {
+        showLog(response?.error || 'Tidak ada chat yang ditemukan di sidebar.', 'warn');
+      }
+    } catch (innerErr) {
+      showLog('Gagal menghubungkan ke tab TikTok. Pastikan Anda berada di tiktok.com/messages.', 'error');
+    }
+
     btnScan.disabled = false;
     btnSend.disabled = false;
     btnStop.disabled = true;
     updateScanButtonLabel(getValidScanLimit());
   }
+}
+
+// Terapkan hasil scan ke daftar kontak popup (dipanggil dari fallback atau storage onChanged)
+function _applyScanResult(rawScanned, limit) {
+  const scannedContacts = rawScanned.map(normalizeContact).filter(c => c && c.id);
+  if (scannedContacts.length === 0) {
+    showLog('Tidak ada chat ditemukan di sidebar. Pastikan daftar chat sudah termuat & Anda sudah login.', 'warn');
+    return;
+  }
+
+  const existingMap = new Map(contacts.map(c => [getContactKey(c), c]));
+  const merged = [];
+  const seenKeys = new Set();
+
+  scannedContacts.forEach(sc => {
+    const key = getContactKey(sc);
+    if (!key || seenKeys.has(key)) return;
+    seenKeys.add(key);
+    const prev = existingMap.get(key);
+    merged.push({ id: sc.id, label: sc.label, type: sc.type, checked: prev ? prev.checked : true });
+  });
+
+  contacts.forEach(c => {
+    const key = getContactKey(c);
+    if (key && !seenKeys.has(key)) { seenKeys.add(key); merged.push(c); }
+  });
+
+  contacts = merged;
+  saveContacts();
+  renderContacts();
+
+  if (scannedContacts.length < limit) {
+    showLog(`✅ Selesai! Daftar chat mencapai batas bawah (${scannedContacts.length}/${limit} chat ditemukan).`, 'success');
+  } else {
+    showLog(`✅ Sukses! ${scannedContacts.length} chat dipindai berurutan dari sidebar.`, 'success');
+  }
+
+  btnScan.disabled = false;
+  btnSend.disabled = false;
+  btnStop.disabled = true;
+  updateScanButtonLabel(getValidScanLimit());
 }
 
 // ==========================================

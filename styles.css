@@ -366,6 +366,23 @@ body {
   color: var(--text-main);
 }
 
+.contact-group-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 12px;
+  background: rgba(37, 244, 238, 0.12);
+  color: var(--tt-cyan);
+  border: 1px solid rgba(37, 244, 238, 0.3);
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .contact-displayname {
   font-size: 10px;
   color: var(--text-muted);

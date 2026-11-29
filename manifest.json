@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "TikTok Streak Manager",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "Auto-scrape kontak, kirim pesan streak otomatis dengan jeda aman anti-banned untuk TikTok Web Messages.",
   "permissions": [
     "storage",
