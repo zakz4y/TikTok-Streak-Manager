@@ -106,58 +106,6 @@
     'div[contenteditable="true"]'
   ];
 
-  // ==========================================
-  // HEADER IDENTITY (selector persis)
-  // ==========================================
-
-  /**
-   * Baca innerText dari DivChatHeaderContentWrapper, pecah per baris,
-   * ekstrak @username (Kasus A) atau nama grup (Kasus B).
-   *
-   * Returns { id, label, type } atau null jika belum siap.
-   */
-  function readHeaderIdentity(ownUsername = '') {
-    const chatbox = document.querySelector(CHATBOX_SEL);
-    if (!chatbox) return null;
-
-    // Prioritas 1: DivChatHeaderContentWrapper
-    let wrapper = chatbox.querySelector(HEADER_WRAPPER);
-
-    // Prioritas 2: role="link" di dalam DivChatHeader (fallback)
-    if (!wrapper) {
-      wrapper = chatbox.querySelector(HEADER_FALLBACK);
-    }
-
-    if (!wrapper || !isVisibleElement(wrapper)) return null;
-
-    const rawText = (wrapper.innerText || wrapper.textContent || '').trim();
-    if (!rawText) return null;
-
-    const lines = rawText.split(/\n+/).map(l => l.trim()).filter(Boolean);
-    const cleanOwn = (ownUsername || '').toLowerCase().trim();
-
-    // Kasus A: cari baris yang diawali @
-    for (const line of lines) {
-      const m = line.match(/^@([a-zA-Z0-9._]{1,40})$/);
-      if (m && m[1]) {
-        const handle = m[1].toLowerCase();
-        if (cleanOwn && handle === cleanOwn) continue;
-        return { id: `@${handle}`, label: `@${handle}`, type: 'user' };
-      }
-    }
-
-    // Kasus B: tidak ada @username → grup chat
-    // Ambil baris pertama yang bermakna sebagai nama grup
-    for (const line of lines) {
-      if (line.startsWith('@')) continue;
-      if (isTimestampOrCount(line)) continue;
-      if (line.length < 1 || line.length > 100) continue;
-      return { id: `group:${line}`, label: `👥 ${line}`, type: 'group' };
-    }
-
-    return null;
-  }
-
   /**
    * Snapshot teks header saat ini untuk deteksi perpindahan chat.
    * Gunakan innerText dari HEADER_WRAPPER di dalam CHATBOX_SEL.
@@ -314,69 +262,6 @@
     }
 
     return matched.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
-  }
-
-  // Label tampilan di sidebar row (untuk tracking skip — BUKAN identity)
-  function extractSidebarLabel(itemElement) {
-    if (!itemElement) return '';
-    for (const sel of [
-      '[data-e2e="chat-item-title"]', '[data-e2e*="nickname" i]', '[data-e2e*="title" i]',
-      'p[class*="Nickname" i]', 'span[class*="Nickname" i]', 'p[class*="InfoNickname" i]',
-      'p[class*="Title" i]', 'span[class*="Title" i]', 'h3', 'h4'
-    ]) {
-      const el = itemElement.querySelector(sel);
-      if (el && el.textContent.trim() && !isTimestampOrCount(el.textContent)) return el.textContent.trim();
-    }
-    const aria = itemElement.getAttribute('aria-label');
-    if (aria) {
-      const cleaned = aria.replace(/^(chat with|obrolan dengan)\s+/i, '').trim();
-      if (cleaned && !isTimestampOrCount(cleaned)) return cleaned;
-    }
-    const walker = document.createTreeWalker(itemElement, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        const p = node.parentElement;
-        if (!p) return NodeFilter.FILTER_REJECT;
-        const tag = p.tagName.toLowerCase();
-        if (tag === 'script' || tag === 'style' || tag === 'svg') return NodeFilter.FILTER_REJECT;
-        const text = node.textContent.trim();
-        if (!text || text.length > 60 || isTimestampOrCount(text)) return NodeFilter.FILTER_SKIP;
-        return NodeFilter.FILTER_ACCEPT;
-      }
-    });
-    const node = walker.nextNode();
-    return node ? node.textContent.trim() : '';
-  }
-
-  // Username akun sendiri dari navbar global (rect.top < 70)
-  function getLoggedInUsername() {
-    for (const link of document.querySelectorAll('a[href*="/@"]')) {
-      const r = link.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0 && r.top < 70) {
-        const m = (link.getAttribute('href') || '').match(/\/@([^/?#]+)/);
-        if (m && m[1]) return m[1].trim().toLowerCase();
-      }
-    }
-    return '';
-  }
-
-  function getSidebarScrollContainer() {
-    const items = getLeftSidebarItems();
-    if (items.length > 0) {
-      let parent = items[0].parentElement;
-      while (parent && parent !== document.body) {
-        const r = parent.getBoundingClientRect();
-        if (parent.scrollHeight > parent.clientHeight && r.width > 0 && r.width < window.innerWidth * 0.40) return parent;
-        parent = parent.parentElement;
-      }
-    }
-    for (const sel of ['[data-e2e="chat-list"]', '[data-e2e="conversation-list"]', '[data-e2e="chat-list-box"]', 'div[role="list"]']) {
-      const el = document.querySelector(sel);
-      if (el && isVisibleElement(el)) {
-        const r = el.getBoundingClientRect();
-        if (r.left < window.innerWidth * 0.40 && r.width < window.innerWidth * 0.40 && el.scrollHeight > el.clientHeight) return el;
-      }
-    }
-    return null;
   }
 
   // ==========================================
@@ -640,8 +525,6 @@
       updateState({ isRunning: false, stopRequested: false, lastLog: `⏹ Scan dihentikan (${collectedList.length}/${targetLimit} kontak).`, logType: 'warn' });
     } else if (collectedList.length === 0) {
       updateState({ isRunning: false, stopRequested: false, lastLog: 'Tidak ada kontak ditemukan. Pastikan halaman chat TikTok sudah termuat.', logType: 'warn' });
-    } else if (reachedBottom && collectedList.length < targetLimit) {
-      updateState({ isRunning: false, stopRequested: false, currentStep: collectedList.length, totalSteps: collectedList.length, lastLog: `✅ Daftar chat mencapai bawah (${collectedList.length}/${targetLimit}).`, logType: 'success' });
     } else {
       updateState({ isRunning: false, stopRequested: false, currentStep: collectedList.length, totalSteps: collectedList.length, lastLog: `✅ Scan selesai! ${collectedList.length} kontak terkumpul.`, logType: 'success' });
     }
@@ -685,78 +568,52 @@
       lastLog: `Memulai pengiriman ke ${checkedTargets.length} target terpilih...`, logType: 'info'
     });
 
-    await ensureSidebarVisible();
-
-    const ownUsername = getLoggedInUsername();
-    const sidebarContainer = getSidebarScrollContainer();
+    // Scroll sidebar ke atas sebelum mulai
+    const sidebarContainer = document.querySelector('[class*="DivListContainer"]');
     if (sidebarContainer) { sidebarContainer.scrollTop = 0; await sleep(300); }
 
     const sentTargetIds = new Set();
-    const visitedItems = new WeakSet();
-    const visitedSidebarLabels = new Set();
-    let noNewScrollCount = 0;
 
-    while (sentTargetIds.size < checkedTargets.length && !executionState.stopRequested) {
-      const items = getLeftSidebarItems();
-      let nextItem = null;
-
-      for (const item of items) {
-        if (visitedItems.has(item)) continue;
-        const sLabel = (extractSidebarLabel(item) || '').toLowerCase().trim();
-        if (sLabel && visitedSidebarLabels.has(sLabel)) { visitedItems.add(item); continue; }
-        nextItem = item;
+    for (let idx = 0; idx < 500 && !executionState.stopRequested && sentTargetIds.size < checkedTargets.length; idx++) {
+      const item = await getConversationItemByIndex(idx);
+      if (!item) {
+        // Tidak ada item lagi di sidebar → selesai
+        updateState({ lastLog: `⚠️ Item index ${idx} tidak ditemukan. Sidebar habis.`, logType: 'warn' });
         break;
       }
 
-      if (!nextItem) {
-        if (!sidebarContainer || sidebarContainer.scrollHeight <= sidebarContainer.clientHeight) break;
-        const prevTop = sidebarContainer.scrollTop;
-        sidebarContainer.scrollTop += 300;
-        await sleep(700);
-        if (executionState.stopRequested) break;
-        if (Math.abs(sidebarContainer.scrollTop - prevTop) < 5) noNewScrollCount++;
-        else noNewScrollCount = 0;
-        if (noNewScrollCount >= 2) break;
-        continue;
-      }
-
-      visitedItems.add(nextItem);
-      const sidebarLabel = extractSidebarLabel(nextItem).toLowerCase().trim();
-      if (sidebarLabel) visitedSidebarLabels.add(sidebarLabel);
-
+      // Klik item → tunggu header kanan berubah
       const prevSnapshot = getHeaderSnapshot();
-      try { nextItem.click(); } catch (err) {}
+      const opts = { bubbles: true, cancelable: true, view: window };
+      item.dispatchEvent(new MouseEvent('mousedown', opts));
+      item.dispatchEvent(new MouseEvent('mouseup', opts));
+      try { item.click(); } catch (err) {}
 
-      // Tunggu header chatbox berubah (MutationObserver, max 3s)
       await waitForHeaderChange(prevSnapshot, 3000);
       if (executionState.stopRequested) break;
 
-      // Verifikasi identity lawan bicara
-      let identity = readHeaderIdentity(ownUsername);
-
-      // Jika null, coba polling singkat 400ms
-      if (!identity) {
+      // Baca identity dari header kanan via readRightChatHeader()
+      let current = readRightChatHeader();
+      if (!current) {
         const t0 = Date.now();
-        while (Date.now() - t0 < 400 && !identity && !executionState.stopRequested) {
+        while (Date.now() - t0 < 500 && !current && !executionState.stopRequested) {
           await sleep(100);
-          identity = readHeaderIdentity(ownUsername);
+          current = readRightChatHeader();
         }
       }
-
       if (executionState.stopRequested) break;
 
-      const activeId = identity ? identity.id.toLowerCase() : '';
-      const activeLabel = identity ? identity.label : (extractSidebarLabel(nextItem) || 'Unknown');
+      const activeId = current ? current.id.toLowerCase() : '';
+      const activeLabel = current ? current.label : `item-${idx}`;
 
-      // Cocokkan dengan target yang belum terkirim
+      // Cocokkan dengan targets yang belum terkirim
       const targetMatch = checkedTargets.find(t => t.id === activeId && !sentTargetIds.has(t.id));
-
       if (!targetMatch) {
-        updateState({ lastLog: `⏭ Melewati ${activeLabel} (tidak dicentang / bukan target).`, logType: 'info' });
+        updateState({ lastLog: `⏭ [${idx}] Melewati ${activeLabel} (bukan target).`, logType: 'info' });
         continue;
       }
 
-      // Target COCOK → tunggu input box siap
+      // Target COCOK → simulasikan klik nyata pada input, tunggu 450ms
       const inputEl = await waitForElement(getMessageInput, 4500, 150);
       if (executionState.stopRequested) break;
       if (!inputEl) {
@@ -765,14 +622,28 @@
         continue;
       }
 
-      // Paste pesan
-      await insertTextSafely(inputEl, message);
+      // Simulasikan klik nyata pada input box
+      const iOpts = { bubbles: true, cancelable: true, view: window };
+      inputEl.dispatchEvent(new MouseEvent('mousedown', iOpts));
+      inputEl.dispatchEvent(new MouseEvent('mouseup', iOpts));
+      inputEl.click();
+      inputEl.focus();
+      await sleep(450);
       if (executionState.stopRequested) break;
 
-      await sleep(600);
+      // Tempel pesan via ClipboardEvent + DataTransfer
+      try {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', message);
+        inputEl.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+      } catch (e) {
+        // Fallback: insertTextSafely
+        await insertTextSafely(inputEl, message);
+      }
+      await sleep(500);
       if (executionState.stopRequested) break;
 
-      // Klik tombol kirim atau Enter
+      // Klik tombol kirim atau tekan Enter
       const sendBtn = getSendButton();
       const isBtnDisabled = !sendBtn || sendBtn.disabled || sendBtn.getAttribute('aria-disabled') === 'true';
       if (sendBtn && !isBtnDisabled) {
@@ -781,7 +652,7 @@
         inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
       }
 
-      // Fallback Enter jika pesan masih ada
+      // Fallback Enter jika pesan masih ada di input
       await sleep(500);
       const remaining = inputEl.tagName === 'TEXTAREA' || inputEl.tagName === 'INPUT'
         ? inputEl.value.trim()
@@ -799,9 +670,10 @@
         logType: 'success'
       });
 
+      // Hentikan segera jika semua target sudah terkirim
       if (sentTargetIds.size >= checkedTargets.length) break;
 
-      // Delay antar kontak
+      // Delay antar kontak (anti-spam)
       if (!executionState.stopRequested) {
         if (sentTargetIds.size % 10 === 0) {
           const cd = getRandomDelay(15.0, 25.0);

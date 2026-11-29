@@ -514,7 +514,7 @@ function saveMessage() {
 
 function exportBackupJson() {
   const payload = {
-    version: '3.2.0',
+    version: '3.3.0',
     exportedAt: new Date().toISOString(),
     scanLimit: getValidScanLimit(),
     streakMsg: messageInput.value,
