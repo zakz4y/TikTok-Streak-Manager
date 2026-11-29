@@ -610,6 +610,7 @@
       const targetMatch = checkedTargets.find(t => t.id === activeId && !sentTargetIds.has(t.id));
       if (!targetMatch) {
         updateState({ lastLog: `⏭ [${idx}] Melewati ${activeLabel} (bukan target).`, logType: 'info' });
+        await sleep(400 + Math.random() * 300);
         continue;
       }
 
@@ -676,11 +677,11 @@
       // Delay antar kontak (anti-spam)
       if (!executionState.stopRequested) {
         if (sentTargetIds.size % 10 === 0) {
-          const cd = getRandomDelay(15.0, 25.0);
+          const cd = Math.floor(8000 + Math.random() * 4000);
           updateState({ lastLog: `[${sentTargetIds.size}/${checkedTargets.length}] ☕ Istirahat anti-spam ${(cd / 1000).toFixed(1)}s...`, logType: 'info' });
           await sleep(cd);
         } else {
-          const bd = getRandomDelay(5.0, 9.0);
+          const bd = Math.floor(2500 + Math.random() * 2000);
           updateState({ lastLog: `[${sentTargetIds.size}/${checkedTargets.length}] Jeda aman ${(bd / 1000).toFixed(1)}s sebelum lanjut...`, logType: 'info' });
           await sleep(bd);
         }
