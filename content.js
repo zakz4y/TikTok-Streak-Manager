@@ -1,4 +1,4 @@
-// TikTok Streak Manager - Content Script v3.3.0
+// TikTok Streak Manager - Content Script v3.4.0
 // Selector DOM persis dari DevTools + MutationObserver waitForHeaderChange
 // @username-based identity + Grup Streak support + Auto-Reload-before-Scan
 
@@ -6,7 +6,7 @@
   if (window.__TIKTOK_STREAK_MANAGER_LOADED) return;
   window.__TIKTOK_STREAK_MANAGER_LOADED = true;
 
-  console.log('[TikTok Streak Manager v3.3.0] Content script loaded on:', window.location.href);
+  console.log('[TikTok Streak Manager v3.4.0] Content script loaded on:', window.location.href);
 
   // ==========================================
   // STATE
@@ -65,6 +65,65 @@
     executionState = { ...executionState, ...partial };
     try { chrome.storage.local.set({ streakExecutionState: executionState }); } catch (e) {}
     try { chrome.runtime.sendMessage({ action: 'STATUS_UPDATE', state: executionState }).catch(() => {}); } catch (e) {}
+  }
+
+  function getLocalDateYYYYMMDD() {
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const dd = String(now.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+  function getLocalTimeHHMM() {
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    return `${hh}:${mm}`;
+  }
+
+  async function recordTargetSent(targetId, displayLabel) {
+    const today = getLocalDateYYYYMMDD();
+    const sentTime = getLocalTimeHHMM();
+    const normalizedTargetId = String(targetId || '').toLowerCase().trim();
+    const logEntry = `[${sentTime}] ✅ Terkirim ke ${displayLabel}`;
+
+    try {
+      const data = await chrome.storage.local.get(['streakContacts', 'dailyLogs', 'lastSentDate']);
+      const isNewDay = data.lastSentDate !== today;
+
+      const rawContacts = Array.isArray(data.streakContacts) ? data.streakContacts : [];
+      const updatedContacts = rawContacts.map((item) => {
+        if (!item || typeof item !== 'object') return item;
+        const base = isNewDay ? { ...item, sentToday: false, sentTime: '' } : { ...item };
+        const itemId = String(base.id || '').toLowerCase().trim();
+        if (itemId && itemId === normalizedTargetId) {
+          base.sentToday = true;
+          base.sentTime = sentTime;
+        }
+        return base;
+      });
+
+      const prevLogs = !isNewDay && Array.isArray(data.dailyLogs) ? data.dailyLogs : [];
+      const updatedLogs = [...prevLogs, logEntry];
+
+      await chrome.storage.local.set({
+        streakContacts: updatedContacts,
+        dailyLogs: updatedLogs,
+        lastSentDate: today
+      });
+    } catch (e) {
+      console.warn('[TSM] Gagal menyimpan status terkirim harian:', e);
+    }
+
+    try {
+      chrome.runtime.sendMessage({
+        action: 'TARGET_SENT',
+        id: targetId,
+        sentTime: sentTime,
+        logEntry: logEntry
+      }).catch(() => {});
+    } catch (e) {}
   }
 
   function isVisibleElement(el) {
@@ -664,6 +723,7 @@
       }
 
       sentTargetIds.add(targetMatch.id);
+      await recordTargetSent(current ? current.id : targetMatch.id, activeLabel);
       updateState({
         currentStep: sentTargetIds.size,
         currentContact: activeLabel,

@@ -5,6 +5,8 @@ const DEFAULT_SCAN_LIMIT = 27;
 
 // State in popup
 let contacts = [];
+let dailyLogs = [];
+let lastSentDate = '';
 let targetTabId = null;
 let isTikTokTab = false;
 let isRunning = false;
@@ -35,6 +37,17 @@ const logMessage = document.getElementById('logMessage');
 const btnExportJson = document.getElementById('btnExportJson');
 const btnImportJson = document.getElementById('btnImportJson');
 const importFileInput = document.getElementById('importFileInput');
+const summarySentCount = document.getElementById('summarySentCount');
+const summaryPendingCount = document.getElementById('summaryPendingCount');
+const btnResendPending = document.getElementById('btnResendPending');
+const resendNotice = document.getElementById('resendNotice');
+const pendingCounter = document.getElementById('pendingCounter');
+const pendingList = document.getElementById('pendingList');
+const pendingEmptyState = document.getElementById('pendingEmptyState');
+const logDateLabel = document.getElementById('logDateLabel');
+const activityLogBox = document.getElementById('activityLogBox');
+const activityLogList = document.getElementById('activityLogList');
+const activityLogEmpty = document.getElementById('activityLogEmpty');
 
 // ==========================================
 // INITIALIZATION
@@ -46,7 +59,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   pollContentScriptStatus();
 });
 
-// Normalize & auto-migrate legacy contact formats to { id, label, type, checked }
+// Normalize & auto-migrate legacy contact formats to { id, label, type, checked, sentToday, sentTime }
 function normalizeContact(item) {
   if (typeof item === 'string') {
     const clean = item.trim();
@@ -58,7 +71,9 @@ function normalizeContact(item) {
         id: `group:${groupName}`,
         label: `👥 ${groupName}`,
         type: 'group',
-        checked: true
+        checked: true,
+        sentToday: false,
+        sentTime: ''
       };
     }
     if (clean.startsWith('👥')) {
@@ -68,7 +83,9 @@ function normalizeContact(item) {
         id: `group:${groupName}`,
         label: `👥 ${groupName}`,
         type: 'group',
-        checked: true
+        checked: true,
+        sentToday: false,
+        sentTime: ''
       };
     }
     const handle = clean.startsWith('@') ? clean : `@${clean}`;
@@ -76,11 +93,15 @@ function normalizeContact(item) {
       id: handle,
       label: handle,
       type: 'user',
-      checked: true
+      checked: true,
+      sentToday: false,
+      sentTime: ''
     };
   }
   if (item && typeof item === 'object') {
     const checked = item.checked !== undefined ? !!item.checked : true;
+    const sentToday = Boolean(item.sentToday);
+    const sentTime = typeof item.sentTime === 'string' ? item.sentTime : '';
     if (typeof item.id === 'string' && item.id.trim()) {
       const rawId = item.id.trim();
       const isGroup = item.type === 'group' || rawId.startsWith('group:');
@@ -91,7 +112,9 @@ function normalizeContact(item) {
           id: `group:${groupName}`,
           label: (item.label && String(item.label).trim()) || `👥 ${groupName}`,
           type: 'group',
-          checked
+          checked,
+          sentToday,
+          sentTime
         };
       }
       const handle = rawId.startsWith('@') ? rawId : `@${rawId}`;
@@ -99,7 +122,9 @@ function normalizeContact(item) {
         id: handle,
         label: handle,
         type: 'user',
-        checked
+        checked,
+        sentToday,
+        sentTime
       };
     }
 
@@ -111,7 +136,9 @@ function normalizeContact(item) {
         id: handle,
         label: handle,
         type: 'user',
-        checked
+        checked,
+        sentToday,
+        sentTime
       };
     }
     const rawDisplay = (item.displayName || item.name || '').trim();
@@ -121,14 +148,18 @@ function normalizeContact(item) {
           id: rawDisplay,
           label: rawDisplay,
           type: 'user',
-          checked
+          checked,
+          sentToday,
+          sentTime
         };
       }
       return {
         id: `group:${rawDisplay}`,
         label: `👥 ${rawDisplay}`,
         type: 'group',
-        checked
+        checked,
+        sentToday,
+        sentTime
       };
     }
   }
@@ -143,6 +174,37 @@ function getContactKey(contact) {
   return (contact?.id || '').toLowerCase().trim();
 }
 
+function getLocalTodayDate() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+async function ensureSameDayOrReset() {
+  const today = getLocalTodayDate();
+  const data = await chrome.storage.local.get(['lastSentDate']);
+  const storedDate = data.lastSentDate || lastSentDate || '';
+
+  if (storedDate !== today) {
+    contacts = contacts.map(c => ({ ...c, sentToday: false, sentTime: '' }));
+    dailyLogs = [];
+    lastSentDate = today;
+    await chrome.storage.local.set({
+      streakContacts: contacts,
+      dailyLogs: [],
+      lastSentDate: today
+    });
+    renderContacts();
+    renderLogsTab();
+    return true;
+  }
+
+  lastSentDate = today;
+  return false;
+}
+
 // Load persistent data from chrome.storage.local
 async function loadStoredData() {
   try {
@@ -151,7 +213,9 @@ async function loadStoredData() {
       'streakMsg',
       'streakMessage',
       'streakExecutionState',
-      'scanLimit'
+      'scanLimit',
+      'lastSentDate',
+      'dailyLogs'
     ]);
 
     const savedLimit = parseInt(data.scanLimit, 10);
@@ -161,20 +225,42 @@ async function loadStoredData() {
     scanLimitInput.value = validLimit;
     updateScanButtonLabel(validLimit);
 
+    let migrated = false;
     if (data.streakContacts && Array.isArray(data.streakContacts)) {
-      let migrated = false;
       contacts = data.streakContacts
         .map(item => {
-          if (typeof item === 'string' || !item || !('id' in item) || !('type' in item) || !('label' in item)) {
+          if (
+            typeof item === 'string' ||
+            !item ||
+            !('id' in item) ||
+            !('type' in item) ||
+            !('label' in item) ||
+            !('sentToday' in item) ||
+            !('sentTime' in item)
+          ) {
             migrated = true;
           }
           return normalizeContact(item);
         })
         .filter(c => c && c.id);
+    }
 
-      if (migrated) {
-        saveContacts();
-      }
+    dailyLogs = Array.isArray(data.dailyLogs) ? data.dailyLogs : [];
+    lastSentDate = typeof data.lastSentDate === 'string' ? data.lastSentDate : '';
+
+    // Auto-reset lewat tengah malam saat popup dibuka
+    const today = getLocalTodayDate();
+    if (lastSentDate !== today) {
+      contacts = contacts.map(c => ({ ...c, sentToday: false, sentTime: '' }));
+      dailyLogs = [];
+      lastSentDate = today;
+      await chrome.storage.local.set({
+        streakContacts: contacts,
+        dailyLogs: [],
+        lastSentDate: today
+      });
+    } else if (migrated) {
+      saveContacts();
     }
 
     const storedMsg = typeof data.streakMsg === 'string'
@@ -193,6 +279,7 @@ async function loadStoredData() {
     updateCharCount();
 
     renderContacts();
+    renderLogsTab();
 
     if (data.streakExecutionState) {
       applyExecutionState(data.streakExecutionState);
@@ -288,6 +375,23 @@ async function sendMessageToTab(payload) {
 // EVENT LISTENERS
 // ==========================================
 function setupEventListeners() {
+  // 2-Tab Navigation
+  const tabButtons = document.querySelectorAll('.tab-btn');
+  const tabPanels = document.querySelectorAll('.tab-panel');
+  tabButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetId = btn.dataset.tab;
+      tabButtons.forEach((b) => {
+        const isActive = b === btn;
+        b.classList.toggle('active', isActive);
+        b.setAttribute('aria-selected', String(isActive));
+      });
+      tabPanels.forEach((panel) => {
+        panel.classList.toggle('active', panel.id === targetId);
+      });
+    });
+  });
+
   // Open TikTok Tab
   btnOpenTikTok.addEventListener('click', () => {
     chrome.tabs.create({ url: 'https://www.tiktok.com/messages' });
@@ -344,6 +448,11 @@ function setupEventListeners() {
   // Send Now
   btnSend.addEventListener('click', handleStartSend);
 
+  // Resend Pending (Tab 2)
+  if (btnResendPending) {
+    btnResendPending.addEventListener('click', handleResendPending);
+  }
+
   // Stop
   btnStop.addEventListener('click', handleStopSend);
 
@@ -356,6 +465,28 @@ function setupEventListeners() {
   chrome.runtime.onMessage.addListener((request) => {
     if (request.action === 'STATUS_UPDATE' && request.state) {
       applyExecutionState(request.state);
+    }
+
+    if (request.action === 'TARGET_SENT' && request.id) {
+      const targetKey = String(request.id).toLowerCase().trim();
+      const sentTime = typeof request.sentTime === 'string' ? request.sentTime : '';
+      let matchedLabel = request.id;
+
+      contacts = contacts.map((c) => {
+        if (getContactKey(c) === targetKey) {
+          matchedLabel = getContactLabel(c);
+          return { ...c, sentToday: true, sentTime };
+        }
+        return c;
+      });
+
+      const entry = request.logEntry || `[${sentTime}] ✅ Terkirim ke ${matchedLabel}`;
+      if (dailyLogs[dailyLogs.length - 1] !== entry) {
+        dailyLogs.push(entry);
+      }
+
+      renderContacts();
+      renderLogsTab();
     }
   });
 
@@ -381,6 +512,17 @@ function setupEventListeners() {
     if (changes.streakContacts?.newValue && Array.isArray(changes.streakContacts.newValue)) {
       contacts = changes.streakContacts.newValue.map(normalizeContact).filter(c => c && c.id);
       renderContacts();
+      renderLogsTab();
+    }
+
+    if (changes.dailyLogs?.newValue && Array.isArray(changes.dailyLogs.newValue)) {
+      dailyLogs = changes.dailyLogs.newValue;
+      renderLogsTab();
+    }
+
+    if (typeof changes.lastSentDate?.newValue === 'string') {
+      lastSentDate = changes.lastSentDate.newValue;
+      renderLogsTab();
     }
 
     // Jika pendingScan berubah menjadi active:false (content.js reset setelah selesai)
@@ -427,6 +569,7 @@ function renderContacts() {
   if (contacts.length === 0) {
     emptyState.style.display = 'flex';
     contactsList.style.display = 'none';
+    renderLogsTab();
     return;
   }
 
@@ -445,6 +588,7 @@ function renderContacts() {
       saveContacts();
       const updatedChecked = contacts.filter(c => c.checked).length;
       targetCounter.textContent = `Target Kontak (${updatedChecked}/${contacts.length})`;
+      renderLogsTab();
     });
 
     const labelText = getContactLabel(contact);
@@ -484,9 +628,20 @@ function renderContacts() {
       renderContacts();
     });
 
+    const statusBadge = document.createElement('span');
+    statusBadge.className = 'contact-status-badge';
+    if (contact.sentToday === true) {
+      statusBadge.classList.add('sent');
+      statusBadge.textContent = contact.sentTime ? `✅ ${contact.sentTime}` : '✅ Terkirim';
+    } else {
+      statusBadge.classList.add('pending');
+      statusBadge.textContent = '⏳ Belum';
+    }
+
     item.appendChild(checkbox);
     item.appendChild(avatar);
     item.appendChild(nameSpan);
+    item.appendChild(statusBadge);
     item.appendChild(removeBtn);
 
     // Clicking anywhere on row toggles checkbox
@@ -497,11 +652,14 @@ function renderContacts() {
         saveContacts();
         const updatedChecked = contacts.filter(c => c.checked).length;
         targetCounter.textContent = `Target Kontak (${updatedChecked}/${contacts.length})`;
+        renderLogsTab();
       }
     });
 
     contactsList.appendChild(item);
   });
+
+  renderLogsTab();
 }
 
 function saveContacts() {
@@ -514,7 +672,7 @@ function saveMessage() {
 
 function exportBackupJson() {
   const payload = {
-    version: '3.3.0',
+    version: '3.4.0',
     exportedAt: new Date().toISOString(),
     scanLimit: getValidScanLimit(),
     streakMsg: messageInput.value,
@@ -665,7 +823,14 @@ function _applyScanResult(rawScanned, limit) {
     if (!key || seenKeys.has(key)) return;
     seenKeys.add(key);
     const prev = existingMap.get(key);
-    merged.push({ id: sc.id, label: sc.label, type: sc.type, checked: prev ? prev.checked : true });
+    merged.push({
+      id: sc.id,
+      label: sc.label,
+      type: sc.type,
+      checked: prev ? prev.checked : true,
+      sentToday: prev ? !!prev.sentToday : false,
+      sentTime: prev ? (prev.sentTime || '') : ''
+    });
   });
 
   contacts.forEach(c => {
@@ -676,6 +841,7 @@ function _applyScanResult(rawScanned, limit) {
   contacts = merged;
   saveContacts();
   renderContacts();
+  renderLogsTab();
 
   if (scannedContacts.length < limit) {
     showLog(`✅ Selesai! Daftar chat mencapai batas bawah (${scannedContacts.length}/${limit} chat ditemukan).`, 'success');
@@ -692,35 +858,77 @@ function _applyScanResult(rawScanned, limit) {
 // ==========================================
 // EXECUTION & LOGGING
 // ==========================================
+function showResendNotice(text, type = 'info') {
+  if (!resendNotice) return;
+  if (!text) {
+    resendNotice.hidden = true;
+    resendNotice.textContent = '';
+    resendNotice.className = 'resend-notice';
+    return;
+  }
+  resendNotice.hidden = false;
+  resendNotice.textContent = text;
+  resendNotice.className = `resend-notice ${type}`;
+}
+
+async function dispatchStreakSending(targets, { fromResend = false } = {}) {
+  const message = messageInput.value.trim();
+  if (!message) {
+    const msg = 'Isi pesan streak tidak boleh kosong.';
+    showLog(msg, 'warn');
+    if (fromResend) showResendNotice(msg, 'warn');
+    return;
+  }
+
+  btnSend.disabled = true;
+  if (btnResendPending) btnResendPending.disabled = true;
+  btnStop.disabled = false;
+
+  const initMsg = `Menginisialisasi pengiriman ke ${targets.length} target...`;
+  showLog(initMsg, 'info');
+  if (fromResend) showResendNotice(`🚀 Memulai kirim ulang ${targets.length} target yang belum terkirim...`, 'info');
+
+  try {
+    await sendMessageToTab({
+      action: 'START_STREAK',
+      contacts: targets,
+      message: message
+    });
+  } catch (err) {
+    console.error('Error starting streak:', err);
+    const errMsg = 'Gagal mengirim perintah ke halaman TikTok. Buka tab tiktok.com/messages.';
+    showLog(errMsg, 'error');
+    if (fromResend) showResendNotice(errMsg, 'error');
+    btnSend.disabled = false;
+    if (btnResendPending) btnResendPending.disabled = false;
+    btnStop.disabled = true;
+  }
+}
+
 async function handleStartSend() {
+  await ensureSameDayOrReset();
+
   const selectedTargets = contacts.filter(c => c.checked);
   if (selectedTargets.length === 0) {
     showLog('Pilih minimal 1 kontak target (centang checkbox).', 'warn');
     return;
   }
 
-  const message = messageInput.value.trim();
-  if (!message) {
-    showLog('Isi pesan streak tidak boleh kosong.', 'warn');
+  await dispatchStreakSending(selectedTargets, { fromResend: false });
+}
+
+async function handleResendPending() {
+  await ensureSameDayOrReset();
+
+  const pendingTargets = contacts.filter(c => c.checked === true && c.sentToday !== true);
+  if (pendingTargets.length === 0) {
+    const doneMsg = '✅ Semua target yang dicentang sudah terkirim hari ini!';
+    showLog(doneMsg, 'success');
+    showResendNotice(doneMsg, 'success');
     return;
   }
 
-  btnSend.disabled = true;
-  btnStop.disabled = false;
-  showLog(`Menginisialisasi pengiriman ke ${selectedTargets.length} target...`, 'info');
-
-  try {
-    await sendMessageToTab({
-      action: 'START_STREAK',
-      contacts: selectedTargets,
-      message: message
-    });
-  } catch (err) {
-    console.error('Error starting streak:', err);
-    showLog('Gagal mengirim perintah ke halaman TikTok. Buka tab tiktok.com/messages.', 'error');
-    btnSend.disabled = false;
-    btnStop.disabled = true;
-  }
+  await dispatchStreakSending(pendingTargets, { fromResend: true });
 }
 
 async function handleStopSend() {
@@ -753,12 +961,14 @@ function applyExecutionState(state) {
 
   if (isRunning) {
     btnSend.disabled = true;
+    if (btnResendPending) btnResendPending.disabled = true;
     btnStop.disabled = false;
     btnScan.disabled = true;
     statusDot.className = 'status-dot active';
     statusStateText.textContent = 'Berjalan';
   } else {
     btnSend.disabled = false;
+    if (btnResendPending) btnResendPending.disabled = false;
     btnStop.disabled = true;
     btnScan.disabled = false;
     statusDot.className = 'status-dot';
@@ -823,5 +1033,67 @@ async function pollContentScriptStatus() {
       chrome.storage.local.set({ streakExecutionState: resetState });
       applyExecutionState(resetState);
     }
+  }
+}
+
+function renderLogsTab() {
+  if (!summarySentCount || !summaryPendingCount || !pendingList || !activityLogList) return;
+
+  const sentTargets = contacts.filter(c => c.checked && c.sentToday === true);
+  const pendingTargets = contacts.filter(c => c.checked && c.sentToday !== true);
+
+  summarySentCount.textContent = String(sentTargets.length);
+  summaryPendingCount.textContent = String(pendingTargets.length);
+
+  if (pendingCounter) {
+    pendingCounter.textContent = `Belum Terkirim / Gagal (${pendingTargets.length})`;
+  }
+  if (logDateLabel) {
+    logDateLabel.textContent = lastSentDate || getLocalTodayDate();
+  }
+
+  // Render daftar belum terkirim
+  pendingList.innerHTML = '';
+  if (pendingTargets.length === 0) {
+    if (pendingEmptyState) pendingEmptyState.style.display = 'flex';
+    pendingList.style.display = 'none';
+  } else {
+    if (pendingEmptyState) pendingEmptyState.style.display = 'none';
+    pendingList.style.display = 'block';
+    pendingTargets.forEach((contact) => {
+      const row = document.createElement('div');
+      row.className = 'pending-item';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'pending-item-name';
+      nameEl.textContent = getContactLabel(contact);
+
+      const tagEl = document.createElement('span');
+      tagEl.className = 'pending-item-tag';
+      tagEl.textContent = '⏳ Belum';
+
+      row.appendChild(nameEl);
+      row.appendChild(tagEl);
+      pendingList.appendChild(row);
+    });
+  }
+
+  // Render riwayat dailyLogs (terbaru di atas agar langsung terlihat)
+  activityLogList.innerHTML = '';
+  if (!Array.isArray(dailyLogs) || dailyLogs.length === 0) {
+    if (activityLogEmpty) activityLogEmpty.style.display = 'flex';
+    activityLogList.style.display = 'none';
+  } else {
+    if (activityLogEmpty) activityLogEmpty.style.display = 'none';
+    activityLogList.style.display = 'block';
+    [...dailyLogs].reverse().forEach((entry) => {
+      const line = document.createElement('div');
+      line.className = 'activity-log-entry';
+      if (typeof entry === 'string' && (entry.includes('❌') || entry.includes('⚠️'))) {
+        line.classList.add('error');
+      }
+      line.textContent = String(entry);
+      activityLogList.appendChild(line);
+    });
   }
 }

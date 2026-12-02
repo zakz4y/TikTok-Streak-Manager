@@ -17,8 +17,18 @@
       </div>
       <span class="brand-title">TikTok Streak Manager</span>
     </div>
-    <span class="badge">v3.3.0</span>
+    <span class="badge">v3.4.0</span>
   </header>
+
+  <!-- 2-Tab Navigation -->
+  <nav class="tab-nav" role="tablist" aria-label="Navigasi Popup">
+    <button id="tabBtnTarget" class="tab-btn active" data-tab="panelTarget" role="tab" aria-selected="true" type="button">
+      🎯 Target
+    </button>
+    <button id="tabBtnLogs" class="tab-btn" data-tab="panelLogs" role="tab" aria-selected="false" type="button">
+      📊 Log &amp; Gagal
+    </button>
+  </nav>
 
   <!-- Tab Warning Banner -->
   <div id="tabWarning" class="tab-warning">
@@ -26,89 +36,136 @@
     <button id="btnOpenTikTok" class="btn-link">Buka Tab</button>
   </div>
 
-  <!-- Auto-Scrape Action with Custom Scan Limit -->
-  <div class="scan-row">
-    <button id="btnScan" class="btn btn-scan">
-      <svg viewBox="0 0 24 24">
-        <path d="M12 2L4 7v6c0 5.55 3.84 10.74 8 12 4.16-1.26 8-6.45 8-12V7l-8-5zm0 18c-3.1 0-6-2.5-6-6V8.3l6-3.7 6 3.7V14c0 3.5-2.9 6-6 6zm-1-11h2v6h-2zm0 8h2v2h-2z"/>
-      </svg>
-      <span id="scanBtnText">⚡ Scan Top 27 Chat</span>
-    </button>
-    <input type="number" id="scanLimit" class="input-scan-limit" min="1" max="200" value="27" title="Jumlah chat teratas yang ingin di-scan (1-200)">
-  </div>
-
-  <!-- Manual Add Row -->
-  <div class="input-row">
-    <input type="text" id="manualInput" class="input-text" placeholder="Tambah username/nama kontak manual...">
-    <button id="btnAddManual" class="btn btn-add">+ Add</button>
-  </div>
-
-  <!-- Contact List Header -->
-  <div class="list-header">
-    <span id="targetCounter" class="list-title">Target Kontak (0)</span>
-    <div class="list-quick-actions">
-      <button id="btnCheckAll" class="action-link">Centang Semua</button>
-      <span class="separator-muted">|</span>
-      <button id="btnUncheckAll" class="action-link">Batal Centang</button>
-      <span class="separator-muted">|</span>
-      <button id="btnClearAll" class="action-link danger">Hapus</button>
+  <!-- TAB 1: TARGET -->
+  <section id="panelTarget" class="tab-panel active" role="tabpanel" aria-labelledby="tabBtnTarget">
+    <!-- Auto-Scrape Action with Custom Scan Limit -->
+    <div class="scan-row">
+      <button id="btnScan" class="btn btn-scan">
+        <svg viewBox="0 0 24 24">
+          <path d="M12 2L4 7v6c0 5.55 3.84 10.74 8 12 4.16-1.26 8-6.45 8-12V7l-8-5zm0 18c-3.1 0-6-2.5-6-6V8.3l6-3.7 6 3.7V14c0 3.5-2.9 6-6 6zm-1-11h2v6h-2zm0 8h2v2h-2z"/>
+        </svg>
+        <span id="scanBtnText">⚡ Scan Top 27 Chat</span>
+      </button>
+      <input type="number" id="scanLimit" class="input-scan-limit" min="1" max="200" value="27" title="Jumlah chat teratas yang ingin di-scan (1-200)">
     </div>
-  </div>
 
-  <!-- Contacts Container -->
-  <div id="contactsBox" class="contacts-box">
-    <div id="emptyState" class="empty-contacts">
-      <span>Belum ada kontak.</span>
-      <span>Klik "Scan Top 27 Chat" atau tambah manual.</span>
+    <!-- Manual Add Row -->
+    <div class="input-row">
+      <input type="text" id="manualInput" class="input-text" placeholder="Tambah username/nama kontak manual...">
+      <button id="btnAddManual" class="btn btn-add">+ Add</button>
     </div>
-    <div id="contactsList"></div>
-  </div>
 
-  <!-- Message Section -->
-  <div class="message-section">
-    <div class="message-label">
-      <span>Pesan Default Streak</span>
-      <span id="charCount" class="char-count"></span>
-    </div>
-    <textarea id="messageInput" class="message-textarea" rows="2" placeholder="Tulis pesan streak..."></textarea>
-  </div>
-
-  <!-- Controls Row -->
-  <div class="controls-row">
-    <button id="btnSend" class="btn btn-send">
-      <span>▶ Kirim Sekarang</span>
-    </button>
-    <button id="btnStop" class="btn btn-stop" disabled>
-      <span>⏹ Hentikan</span>
-    </button>
-  </div>
-
-  <!-- Status & Log Box -->
-  <div class="status-box">
-    <div class="status-header">
-      <span class="status-title">Status Eksekusi</span>
-      <div class="status-indicator">
-        <span id="statusDot" class="status-dot"></span>
-        <span id="statusStateText">Siap</span>
+    <!-- Contact List Header -->
+    <div class="list-header">
+      <span id="targetCounter" class="list-title">Target Kontak (0)</span>
+      <div class="list-quick-actions">
+        <button id="btnCheckAll" class="action-link">Centang Semua</button>
+        <span class="separator-muted">|</span>
+        <button id="btnUncheckAll" class="action-link">Batal Centang</button>
+        <span class="separator-muted">|</span>
+        <button id="btnClearAll" class="action-link danger">Hapus</button>
       </div>
     </div>
-    <div class="progress-track">
-      <div id="progressFill" class="progress-fill"></div>
-    </div>
-    <div id="logMessage" class="log-message info">
-      Siap mengirim. Pilih target kontak dan klik "Kirim Sekarang".
-    </div>
-  </div>
 
-  <div class="footer-note">
-    🛡️ Auto-delay aktif: 5-9s antar kontak + istirahat 15-25s tiap 10 chat.
-  </div>
+    <!-- Contacts Container -->
+    <div id="contactsBox" class="contacts-box">
+      <div id="emptyState" class="empty-contacts">
+        <span>Belum ada kontak.</span>
+        <span>Klik "Scan Top 27 Chat" atau tambah manual.</span>
+      </div>
+      <div id="contactsList"></div>
+    </div>
 
-  <div class="backup-row">
-    <button id="btnExportJson" class="btn-backup" title="Export daftar & pengaturan ke JSON">⬇ Export JSON</button>
-    <button id="btnImportJson" class="btn-backup" title="Import daftar & pengaturan dari JSON">⬆ Import JSON</button>
-    <input type="file" id="importFileInput" accept=".json,application/json" hidden>
-  </div>
+    <!-- Message Section -->
+    <div class="message-section">
+      <div class="message-label">
+        <span>Pesan Default Streak</span>
+        <span id="charCount" class="char-count"></span>
+      </div>
+      <textarea id="messageInput" class="message-textarea" rows="2" placeholder="Tulis pesan streak..."></textarea>
+    </div>
+
+    <!-- Controls Row -->
+    <div class="controls-row">
+      <button id="btnSend" class="btn btn-send">
+        <span>▶ Kirim Sekarang</span>
+      </button>
+      <button id="btnStop" class="btn btn-stop" disabled>
+        <span>⏹ Hentikan</span>
+      </button>
+    </div>
+
+    <!-- Status & Log Box -->
+    <div class="status-box">
+      <div class="status-header">
+        <span class="status-title">Status Eksekusi</span>
+        <div class="status-indicator">
+          <span id="statusDot" class="status-dot"></span>
+          <span id="statusStateText">Siap</span>
+        </div>
+      </div>
+      <div class="progress-track">
+        <div id="progressFill" class="progress-fill"></div>
+      </div>
+      <div id="logMessage" class="log-message info">
+        Siap mengirim. Pilih target kontak dan klik "Kirim Sekarang".
+      </div>
+    </div>
+
+    <div class="footer-note">
+      🛡️ Auto-delay aktif: 5-9s antar kontak + istirahat 15-25s tiap 10 chat.
+    </div>
+
+    <div class="backup-row">
+      <button id="btnExportJson" class="btn-backup" title="Export daftar & pengaturan ke JSON">⬇ Export JSON</button>
+      <button id="btnImportJson" class="btn-backup" title="Import daftar & pengaturan dari JSON">⬆ Import JSON</button>
+      <input type="file" id="importFileInput" accept=".json,application/json" hidden>
+    </div>
+  </section>
+
+  <!-- TAB 2: LOG & GAGAL -->
+  <section id="panelLogs" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnLogs">
+    <!-- Daily Summary Cards -->
+    <div class="summary-grid">
+      <div class="summary-card sent">
+        <span class="summary-label">✅ Terkirim</span>
+        <span id="summarySentCount" class="summary-value">0</span>
+      </div>
+      <div class="summary-card pending">
+        <span class="summary-label">⏳ Belum</span>
+        <span id="summaryPendingCount" class="summary-value">0</span>
+      </div>
+    </div>
+
+    <!-- Resend Pending Button -->
+    <button id="btnResendPending" class="btn btn-resend" type="button">
+      <span>🔄 Kirim Ulang yang Belum</span>
+    </button>
+    <div id="resendNotice" class="resend-notice" hidden></div>
+
+    <!-- Pending / Failed Contacts List -->
+    <div class="list-header">
+      <span id="pendingCounter" class="list-title">Belum Terkirim / Gagal (0)</span>
+    </div>
+    <div id="pendingBox" class="pending-box">
+      <div id="pendingEmptyState" class="empty-contacts empty-pending">
+        <span>Semua target yang dicentang sudah terkirim hari ini.</span>
+      </div>
+      <div id="pendingList"></div>
+    </div>
+
+    <!-- Real-Time Activity Log History -->
+    <div class="list-header">
+      <span class="list-title">Riwayat Log Aktivitas</span>
+      <span id="logDateLabel" class="separator-muted"></span>
+    </div>
+    <div id="activityLogBox" class="activity-log-box">
+      <div id="activityLogEmpty" class="empty-activity-log">
+        Belum ada aktivitas pengiriman hari ini.
+      </div>
+      <div id="activityLogList"></div>
+    </div>
+  </section>
 
   <script src="popup.js"></script>
 </body>
