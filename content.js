@@ -802,11 +802,101 @@
     }
   }
 
-  // Jalankan pengecekan pending scan saat halaman siap
-  if (document.readyState === 'complete') {
+  // ==========================================
+  // AUTO FLOW FROM REMINDER: check on page load
+  // ==========================================
+  async function checkAutoFlowPending() {
+    try {
+      const data = await chrome.storage.local.get([
+        'autoFlowPending',
+        'streakContacts',
+        'targets',
+        'scanLimit',
+        'streakMsg',
+        'streakMessage',
+        'lastSentDate'
+      ]);
+
+      if (data.autoFlowPending !== true) return;
+
+      // Segera reset flag agar tidak berulang
+      await chrome.storage.local.set({ autoFlowPending: false });
+
+      updateState({
+        isRunning: false,
+        stopRequested: false,
+        currentStep: 0,
+        totalSteps: 0,
+        currentContact: '',
+        lastLog: '⏳ Auto Streak aktif. Menunggu daftar chat TikTok muncul...',
+        logType: 'info'
+      });
+
+      const sidebarReady = await waitForElement(
+        () => getLeftSidebarItems().length > 0 ? true : null,
+        5000, 200
+      );
+
+      if (!sidebarReady) {
+        updateState({
+          isRunning: false,
+          lastLog: '⚠️ Daftar chat sidebar tidak muncul dalam 5 detik. Auto Streak dibatalkan.',
+          logType: 'warn'
+        });
+        return;
+      }
+
+      await sleep(500);
+
+      const rawMsg = typeof data.streakMsg === 'string'
+        ? data.streakMsg
+        : (typeof data.streakMessage === 'string' ? data.streakMessage : 'STREAKK APII - BOT by zakz4y');
+      const message = rawMsg.trim() || 'STREAKK APII - BOT by zakz4y';
+
+      const storedTargets = Array.isArray(data.streakContacts)
+        ? data.streakContacts
+        : (Array.isArray(data.targets) ? data.targets : []);
+
+      if (!storedTargets || storedTargets.length === 0) {
+        const limit = parseInt(data.scanLimit, 10) || 27;
+        const scanned = await scrapeTopChats(limit);
+        if (scanned && scanned.length > 0) {
+          await startStreakSending(scanned, message);
+        }
+      } else {
+        const today = getLocalDateYYYYMMDD();
+        const isSameDay = data.lastSentDate === today;
+        const pendingTargets = storedTargets.filter((c) => {
+          if (!c) return false;
+          if (typeof c === 'string') return true;
+          return c.checked === true && (!isSameDay || c.sentToday !== true);
+        });
+
+        if (pendingTargets.length > 0) {
+          await startStreakSending(pendingTargets, message);
+        } else {
+          updateState({
+            isRunning: false,
+            lastLog: '✅ Semua target yang dicentang sudah terkirim hari ini!',
+            logType: 'success'
+          });
+        }
+      }
+    } catch (e) {
+      console.error('[TSM] checkAutoFlowPending error:', e);
+    }
+  }
+
+  // Jalankan pengecekan pending scan & autoFlow saat halaman siap
+  function onPageReady() {
     checkPendingScan();
+    checkAutoFlowPending();
+  }
+
+  if (document.readyState === 'complete') {
+    onPageReady();
   } else {
-    window.addEventListener('load', checkPendingScan, { once: true });
+    window.addEventListener('load', onPageReady, { once: true });
   }
 
   // ==========================================
